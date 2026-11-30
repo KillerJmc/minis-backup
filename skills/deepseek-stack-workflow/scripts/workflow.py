@@ -868,13 +868,12 @@ def cmd_plan(args: list[str]) -> int:
     data["plan"] = [{"n": i + 1, "step": s, "at": now()} for i, s in enumerate(args)]
     data["plan_cursor"] = cursor
     save(turn_id, data)
-    print("╔═ 把下面方框内的内容原样贴进回复正文（含标题行）═╗")
     print(f"**路径规划（{len(data['plan'])} 步）**")
     print()
     for e in data["plan"]:
         print(f"{e['n']}. {e['step']}")
-    print("╚═══════════════════════════════════════════════════╝")
-    print("卡片会折叠，用户看不到框内内容；不贴等于没规划。")
+    print()
+    print(f"↑ 把标题行和 {len(data['plan'])} 个步骤原样贴进回复正文。卡片会折叠，用户看不到；不贴等于没规划。")
     return 0
 
 

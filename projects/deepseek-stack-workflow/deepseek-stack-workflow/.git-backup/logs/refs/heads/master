@@ -13,3 +13,4 @@ ea6d93ff8e3db0affc1e97c226be3b77cd1281fd 758483245821bab22a305eb90e1ea92359c5d69
 a81f28344de54c566d5b786083557b02d64d4e82 31585fc790f2cccc657052045217f0c69cfeb0c1 Minis Agent <agent@local> 1796019410 +0800	commit: release(deepseek-stack-workflow): v1.2.4
 31585fc790f2cccc657052045217f0c69cfeb0c1 f019b3c219fb0918cabde64a8afcb8ea95ba014e Minis Agent <agent@local> 1796021228 +0800	commit: release(deepseek-stack-workflow): v1.2.5
 f019b3c219fb0918cabde64a8afcb8ea95ba014e 8c50a50f69ba88c1bf83625325ee362682a85fdc Minis Agent <agent@local> 1796027409 +0800	commit: release(deepseek-stack-workflow): v1.2.6
+8c50a50f69ba88c1bf83625325ee362682a85fdc bcab3ab0bba1a0f54a9ba43cbd45b49972ae5e5a Minis Agent <agent@local> 1796031226 +0800	commit: release(deepseek-stack-workflow): v1.2.7
