@@ -24,3 +24,4 @@ dc6faefd4970463e37f1811a330fddbb0144954f 48788554d2b5f510b721072b61f735f142ca264
 31fe722caa805ef1ceecedc2c33f17683ff1f916 e16325537697d36ed66a1379a1b26f1103953a4a Minis Agent <agent@local> 1795498491 +0800	commit: fix(deploy): 删除空目录，assets 改为可选
 e16325537697d36ed66a1379a1b26f1103953a4a fcf1b9ff3c00eea62d0b097a7b9a0588be76cb90 Minis Agent <agent@local> 1795511773 +0800	commit: release(skill-generator): v1.8.2
 fcf1b9ff3c00eea62d0b097a7b9a0588be76cb90 220022ebc61de39cbe2d981fad37bd3035f2bbe5 Minis Agent <agent@local> 1795513182 +0800	commit: release(skill-generator): v1.8.3
+220022ebc61de39cbe2d981fad37bd3035f2bbe5 0c05ee31c998e64b58c27a2a5a5101ad807e7623 Minis Agent <agent@local> 1796011494 +0800	commit: release(skill-generator): v1.8.4

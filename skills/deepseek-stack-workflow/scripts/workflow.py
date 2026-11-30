@@ -41,7 +41,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 REFS = ROOT / "references"
-STATE = Path(os.environ.get("WORKFLOW_STATE_DIR", str(ROOT / ".state")))
+STATE = Path(os.environ.get(
+    "WORKFLOW_STATE_DIR",
+    str(Path.home() / ".deepseek-stack-workflow" / "state"),
+))
 
 # 正常流程；BLOCKED / FAILED 可从任意未完成状态进入
 ORDER = [
@@ -104,30 +107,38 @@ def session_commands(start: int, end: int) -> list[tuple[str, str]]:
     if stub:
         return [(c, "") if isinstance(c, str) else (c["cmd"], c.get("title", ""))
                 for c in stub.get("commands") or []]
-    try:
-        r = subprocess.run(
-            ["minis-sessions-cli", "messages", "--tools",
-             "--offset", str(start), "--limit", str(min(end - start, 100))],
-            capture_output=True, text=True, timeout=30,
-        )
-        if r.returncode != 0:
-            return []
-        msgs = json.loads(r.stdout)["data"]["messages"]
-    except (OSError, ValueError, KeyError, json.JSONDecodeError):
-        return []
     out = []
-    for m in msgs:
-        for c in m.get("tool_calls") or []:
-            if c.get("name") != "shell_execute":
-                continue
-            try:
-                payload = json.loads(c["input"])
-                cmd = payload.get("command", "")
-                title = payload.get("tool_title", "")
-            except (ValueError, KeyError, TypeError):
-                continue
-            if cmd:
-                out.append((cmd, title))
+    pos = start
+    while pos < end:
+        n = min(end - pos, 100)
+        try:
+            r = subprocess.run(
+                ["minis-sessions-cli", "messages", "--tools",
+                 "--offset", str(pos), "--limit", str(n)],
+                capture_output=True, text=True, timeout=30,
+            )
+            if r.returncode != 0:
+                break
+            msgs = json.loads(r.stdout)["data"]["messages"]
+        except (OSError, ValueError, KeyError, json.JSONDecodeError):
+            break
+        if not msgs:
+            break
+        for m in msgs:
+            for c in m.get("tool_calls") or []:
+                if c.get("name") != "shell_execute":
+                    continue
+                try:
+                    payload = json.loads(c["input"])
+                    cmd = payload.get("command", "")
+                    title = payload.get("tool_title", "")
+                except (ValueError, KeyError, TypeError):
+                    continue
+                if cmd:
+                    out.append((cmd, title))
+        pos += len(msgs)
+        if len(msgs) < n:
+            break
     return out
 
 
@@ -139,10 +150,19 @@ def parse_segments(cmd: str) -> tuple[list[str], list[str]]:
     后一段仍然要检查，不能靠整行以 cd 开头就整体放行。
     """
     wf, others = [], []
+    in_run_quote = False
     for raw in cmd.splitlines():
+        # 多行命令：`workflow.py run "python3 - <<'PY' ... PY"` 的后继行同样属于 run
+        if in_run_quote:
+            wf.append(raw.strip())
+            if '"' in raw:
+                in_run_quote = False
+            continue
         # `workflow.py run "..."` 里可能含 && 和 ;，整行交给 run 记账，不再拆
         if "workflow.py run" in raw:
             wf.append(raw.strip())
+            if raw.count('"') % 2 == 1:
+                in_run_quote = True
             continue
         for part in raw.split("&&"):
             line = part.strip()
@@ -164,6 +184,14 @@ def norm_cmd(cmd: str) -> str:
     return " ".join(tail.split())
 
 
+def expected_route_title(skill: str) -> str:
+    """route 的卡片标题，外部技能要带后缀。"""
+    base = f"路由到：{skill}"
+    if not (REFS / f"{skill}.md").is_file():
+        return f"{base}（外部skill）"
+    return base
+
+
 def check_titles(cmd: str, title: str, data: dict | None = None) -> list[str]:
     """卡片标题必须和命令里的技能对得上：read/route 了谁，标题就得有谁。"""
     bad = []
@@ -173,18 +201,45 @@ def check_titles(cmd: str, title: str, data: dict | None = None) -> list[str]:
     if len(reads) > 1 and all(s in done for s in reads):
         bad.append(f"一次调用读了 {len(reads)} 个技能（{', '.join(reads)}），卡片只能显示一个标题，拆开调用")
     for sub, skill in pairs:
+        if sub == "route":
+            want = expected_route_title(skill)
+            if title != want:
+                bad.append(
+                    f"route {skill} 的标题写错了：应为「{want}」，实际「{title}」"
+                    f"｜做：重新调用一次 route {skill}，标题照上面这句写")
+            continue
         if sub != "read":
-            continue  # route 常与 read 合并成一次调用，只校验读取
+            continue
         if skill not in title:
             bad.append(f"{sub} {skill} → 标题「{title}」缺技能名")
             continue
         if (REFS / f"{skill}.md").is_file() is False and "外部" not in title:
             bad.append(f"{sub} {skill} 是外部技能 → 标题「{title}」没标（外部skill）")
     if re.search(r"workflow\.py\s+start", cmd) and title != "创建工作流记录":
-        bad.append(f"start 的标题应为「创建工作流记录」，实际「{title}」")
+        bad.append(f"start 的标题写错了：应为「创建工作流记录」，实际「{title}」"
+                   "｜做：下次开轮把标题写成「创建工作流记录」")
     if re.search(r"workflow\.py\s+plan", cmd) and title != "路径规划":
-        bad.append(f"plan 的标题应为「路径规划」，实际「{title}」")
+        bad.append(f"plan 的标题写错了：应为「路径规划」，实际「{title}」"
+                   "｜做：重新调用 plan，标题写「路径规划」")
+    # route 被重定向或接管道 = 原文没打印出来，等于没读
+    for seg in re.split(r"&&|;|\n", cmd):
+        if re.search(r"workflow\.py\s+route\s+\S+", seg) and re.search(r"[>|]", seg):
+            bad.append(f"route 接了重定向或管道，原文没打印：「{seg.strip()[:60]}」"
+                       "｜做：去掉 | 和 >，单独跑一次 route <技能名>")
+    # 一次调用只许跑一条 workflow 命令
+    n_wf = len(re.findall(r"workflow\.py", cmd))
+    if n_wf > 1:
+        bad.append(f"一次调用跑了 {n_wf} 条 workflow 命令，必须拆成 {n_wf} 次"
+                   "｜做：每个 workflow.py 命令单独发起一次工具调用")
     return bad
+
+
+def last_per_command(items: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """同一命令只保留最后一次调用，重做后旧的标题错误自动失效。"""
+    latest: dict[str, tuple[str, str]] = {}
+    for cmd, title in items:
+        latest[norm_cmd(cmd)] = (cmd, title)
+    return list(latest.values())
 
 
 def unlogged_commands(data: dict) -> list[str]:
@@ -195,7 +250,7 @@ def unlogged_commands(data: dict) -> list[str]:
         return []
     recorded = {norm_cmd(e["cmd"]) for e in data["executions"]}
     bad = []
-    for cmd, title in session_commands(base, total):
+    for cmd, title in last_per_command(session_commands(base, total)):
         wf, others = parse_segments(cmd)
         if others:
             bad.extend(o for o in others if norm_cmd(o) not in recorded)
@@ -271,8 +326,27 @@ def now() -> str:
     return datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
 
 
-def die(msg: str, code: int = 1) -> None:
+DEFAULT_TODO = {
+    2: "看上面的用法行，补全参数重跑",
+    3: "python scripts/workflow.py start",
+    4: "先跑提示里要求的状态那一步",
+    5: "确认技能名与 references/ 里的文件名一致",
+    6: '把列出的命令用 run 重做一遍：workflow.py run "<原命令>"，再 verify',
+    7: "按「不通过」后面的箭头做，再 verify",
+    8: "按清单未过项做，再 verify",
+    9: "把 plan 输出原样贴进回复正文，然后重试",
+    10: "python scripts/workflow.py start 开新一轮",
+    12: "不要重开：在本轮里继续，按 verify 提示改",
+}
+
+FORBID = "读 scripts/workflow.py 找原因；提示不够就把原文贴给用户判断"
+
+
+def die(msg: str, code: int = 1, todo: str = "", forbid: str = FORBID) -> None:
     print(f"拒绝：{msg}", file=sys.stderr)
+    action = todo or DEFAULT_TODO.get(code, "按提示修正后重试")
+    print(f"  做：{action}", file=sys.stderr)
+    print(f"  禁止：{forbid}", file=sys.stderr)
     sys.exit(code)
 
 
@@ -485,14 +559,47 @@ def cmd_abandon(args: list[str]) -> int:
     return 0
 
 
+def cmd_ack(args: list[str]) -> int:
+    """确认某条待补命令无需重做（发布、外发消息这类不可重复的动作）。"""
+    if len(args) < 2:
+        die('用法：ack "<命令片段>" "<为何无需重做>"', 2)
+    frag, reason = args[0], args[1]
+    turn_id, data = load_current()
+    carry = data.get("carry_over") or []
+    if frag == "--all":
+        hit = list(carry)
+        data["carry_over"] = []
+        data.setdefault("acks", []).append(
+            {"cmd": "--all", "count": len(hit), "reason": reason, "at": now()})
+        save(turn_id, data)
+        print(f"已豁免全部 {len(hit)} 条：{reason}")
+        return 0
+    hit = [c for c in carry if frag in c]
+    if not hit:
+        die(f"待补列表里没有匹配「{frag}」的命令", 4,
+            todo="workflow.py status 看 carry_over 清单")
+    data["carry_over"] = [c for c in carry if frag not in c]
+    data.setdefault("acks", []).append({"cmd": frag, "reason": reason, "at": now()})
+    save(turn_id, data)
+    print(f"已豁免 {len(hit)} 条：{reason}")
+    return 0
+
+
 def cmd_start(args: list[str]) -> int:
     STATE.mkdir(parents=True, exist_ok=True)
+    carry: list[str] = []
     ptr = ptr_for(current_session_id())
     if ptr.is_file():
         prev_id = ptr.read_text(encoding="utf-8").strip()
         prev_file = turn_path(prev_id)
         if prev_file.is_file():
             prev = json.loads(prev_file.read_text(encoding="utf-8"))
+            anchor = latest_user_msg_id()
+            still_active = prev.get("status") not in (
+                "COMPLETED", "FAILED", "BLOCKED", "ABANDONED")
+            if anchor and prev.get("anchor_msg_id") == anchor and still_active:
+                die(f"同一条用户消息已经开过一轮（{prev_id}，停在 {prev.get('status')}）", 12,
+                    todo="在本轮里继续，verify 报什么就改什么", forbid="重开一轮绕开检查")
             if prev.get("status") not in ("COMPLETED", "FAILED", "BLOCKED", "ABANDONED"):
                 # 同会话里被新消息取代：自动收尾，不劳用户动手
                 prev["status"] = "ABANDONED"
@@ -505,6 +612,22 @@ def cmd_start(args: list[str]) -> int:
                     json.dumps(prev, ensure_ascii=False, indent=1), encoding="utf-8")
                 print(f"自动收尾：上一轮 {prev_id} 判为 ABANDONED（未验收就被新消息取代）",
                       file=sys.stderr)
+
+            # 上一回合的调用此刻才入库——这是唯一能完整审计的时机
+            carry = []
+            leftover = unlogged_commands(prev)
+            if leftover:
+                carry = leftover
+                print(f"⚠ 上一轮有 {len(leftover)} 条命令没走 run，已转入本轮待补：",
+                      file=sys.stderr)
+                for item in leftover:
+                    print(f"    · {item.splitlines()[0][:120]}", file=sys.stderr)
+                print("  逐条处理，二选一：", file=sys.stderr)
+                print('    已生效且不能重跑（删除／发布／外发）→ '
+                      'workflow.py ack "<命令片段>" "<原因>"', file=sys.stderr)
+                print('    可安全重跑（读文件／跑测试）→ '
+                      'workflow.py run "<原命令>"', file=sys.stderr)
+                print("  待补清空之前 verify 不通过，stop 拒绝。", file=sys.stderr)
     sid = current_session_id()
     turn_id = datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:6]
     data = {
@@ -518,6 +641,7 @@ def cmd_start(args: list[str]) -> int:
         "routes": [],
         "reads": [],
         "plan": [],
+        "carry_over": carry,
         "executions": [],
         "verifications": [],
         "blockers": [],
@@ -539,11 +663,14 @@ def cmd_route(args: list[str]) -> int:
     skill = args[0]
     path, source = resolve_skill(skill)
     if path is None:
-        die(f"找不到技能：{skill}（references/ 和 /var/minis/skills/ 都没有）", 2)
+        die(f"找不到技能：{skill}（references/ 和 /var/minis/skills/ 都没有）", 2,
+            todo="技能名要和 references/ 里的文件名或已装技能目录名一致")
     turn_id, data = load_current()
     require(data, {"ROUTE_PENDING", "ROUTE_DONE", "READ_PENDING", "READ_DONE"}, "route")
-    if "ds-help" not in {r["skill"] for r in data["reads"]}:
-        die("本轮还没读取 ds-help.md，先跑：workflow.py read ds-help", 4)
+    # route ds-help 自身就是路由入口，不要求先读它；其余技能必须先读路由表
+    if skill != "ds-help" and "ds-help" not in {r["skill"] for r in data["reads"]}:
+        die("本轮还没读取 ds-help.md", 4,
+            todo="python scripts/workflow.py route ds-help")
     if any(r["skill"] == skill for r in data["routes"]):
         print(f"已记录过：{skill}（跳过重复）")
         return 0
@@ -554,7 +681,8 @@ def cmd_route(args: list[str]) -> int:
     save(turn_id, data)
     print(f"记录路由：{skill}（{source}）")
     print(f"status:  {data['status']}")
-    return 0
+    # 合并读取：登记的同时打印原文全文并记 md5，一次调用完成
+    return cmd_read([skill])
 
 
 def cmd_read(args: list[str]) -> int:
@@ -567,7 +695,8 @@ def cmd_read(args: list[str]) -> int:
     else:
         require(data, {"ROUTE_DONE", "READ_PENDING", "READ_DONE"}, "read")
         if not any(r["skill"] == skill for r in data["routes"]):
-            die(f"{skill} 不在本轮 routes 里，先 route {skill}", 4)
+            die(f"{skill} 不在本轮 routes 里", 4,
+                todo=f"python scripts/workflow.py route {skill}")
     path, source = resolve_skill(skill)
     if path is None:
         data.setdefault("failures", []).append(
@@ -640,6 +769,9 @@ def cmd_run(args: list[str]) -> int:
         data["violations"] = [
             v for v in data["violations"] if cmd not in v and v not in cmd
         ]
+    if data.get("carry_over"):
+        key = norm_cmd(cmd)
+        data["carry_over"] = [c for c in data["carry_over"] if norm_cmd(c) != key]
     ok = code == 0 or allow_fail
     data["status"] = "EXECUTED" if ok else "FAILED"
     if code != 0 and not allow_fail:
@@ -652,7 +784,7 @@ def cmd_run(args: list[str]) -> int:
         print(err.rstrip(), file=sys.stderr)
     print(f"exit:    {code}  ({entry['seconds']}s)")
     print(f"status:  {data['status']}")
-    return 0 if code == 0 else 6
+    return 0 if ok else 6
 
 
 def cmd_verify(_args: list[str]) -> int:
@@ -672,7 +804,8 @@ def cmd_verify(_args: list[str]) -> int:
         print(f"打回 READ_DONE：有 {len(bad)} 条命令没记账")
         for cmd in bad:
             print(f"  · {cmd.splitlines()[0][:100]}")
-        return 6
+        die(f"有 {len(bad)} 条命令没记账", 6,
+            todo='把每条命令用 run 重做：workflow.py run "<原命令>"，再 verify')
     # 审计清了，把上次的 audit 失败记录一并销掉
     data["failures"] = [f for f in data.get("failures", []) if f.get("what") != "audit"]
     # SKILL.md 第 10 节：验收清单有硬性未通过项，不允许进入 VERIFIED
@@ -683,9 +816,12 @@ def cmd_verify(_args: list[str]) -> int:
         )
         data["status"] = "FAILED"
         save(turn_id, data)
+        lines = []
         for name in hard:
-            print(f"不通过：{name}", file=sys.stderr)
-        return 7
+            hint = FIX_HINTS.get(name)
+            lines.append(f"{name} → {hint or '按清单说明处理'}")
+        die("验收清单未通过：" + "；".join(lines), 7,
+            todo="按每项后面的动作做，再 verify", forbid="重开一轮绕开检查")
 
     problems = []
     if not data["routes"]:
@@ -732,10 +868,28 @@ def cmd_plan(args: list[str]) -> int:
     data["plan"] = [{"n": i + 1, "step": s, "at": now()} for i, s in enumerate(args)]
     data["plan_cursor"] = cursor
     save(turn_id, data)
-    print(f"路径规划（{len(data['plan'])} 步）")
+    print("╔═ 把下面方框内的内容原样贴进回复正文（含标题行）═╗")
+    print(f"**路径规划（{len(data['plan'])} 步）**")
+    print()
     for e in data["plan"]:
-        print(f"  {e['n']}. {e['step']}")
+        print(f"{e['n']}. {e['step']}")
+    print("╚═══════════════════════════════════════════════════╝")
+    print("卡片会折叠，用户看不到框内内容；不贴等于没规划。")
     return 0
+
+
+FIX_HINTS = {
+    "已创建独立 turn_id": "调用 start",
+    "已完整读取 ds-help.md": "先 route ds-help",
+    "已依据路由规则判断": "route 至少一个命中技能",
+    "命中技能均已读原文": "对缺的技能执行 route <技能名>",
+    "读取操作均有真实记录": "重新 route 缺的那份",
+    "适用的技能要求已执行": "先 plan <步骤…>，再干活",
+    "实际命令均有结果记录": '用 run "命令" 执行',
+    "测试与验证已执行": "先 run，再 verify",
+    "无未解决阻塞或失败": "修掉失败的 run，或清掉 failures",
+    "无越界命令": "把越界命令改用 run 重做",
+}
 
 
 def collect_checks(turn_id: str, data: dict) -> list[tuple[str, str, str]]:
@@ -772,8 +926,16 @@ def collect_checks(turn_id: str, data: dict) -> list[tuple[str, str, str]]:
          "有 verify 记录，具体测什么需人工复核" if data["verifications"] else "未 verify"),
         ("无未解决阻塞或失败", "ok" if (not failures and not bad_runs) else "fail",
          "无" if (not failures and not bad_runs) else f"failures {len(failures)} / 失败命令 {len(bad_runs)}"),
-        ("无越界命令", "ok" if not data.get("violations") else "fail",
-         "无" if not data.get("violations") else f"{len(data['violations'])} 条绕过 workflow.py"),
+        ("上一轮待补已清", "ok" if not data.get("carry_over") else "fail",
+         "无" if not data.get("carry_over")
+         else f"{len(data['carry_over'])} 条待补，用 run 重做："
+              + " / ".join(c.splitlines()[0][:50] for c in data["carry_over"][:3])),
+        ("无越界命令",
+         "fail" if data.get("violations") else "warn",
+         f"{len(data['violations'])} 条" if data.get("violations")
+         else "本轮调用尚未入库，下一轮 start 时补审"),
+        ("路径规划已贴进正文", "warn" if data.get("plan") else "ok",
+         "需人工核对：卡片里的计划有没有原样出现在回复里" if data.get("plan") else "本轮无计划"),
         ("状态文件与实际一致", "warn", "需人工核对"),
         ("最终结果符合任务要求", "warn", "需人工判定"),
     ]
@@ -789,8 +951,8 @@ def cmd_check(_args: list[str]) -> int:
     hard = [n for n, s, _ in items if s == "fail"]
     soft = [n for n, s, _ in items if s == "warn"]
     if hard:
-        print(f"未通过：{', '.join(hard)}")
-        return 8
+        hints = "；".join(f"{x} → {FIX_HINTS.get(x, '按清单说明处理')}" for x in hard)
+        die(f"清单未通过：{hints}", 8, todo="按每项后面的动作补齐，再 check")
     print("全部通过" + (f"（{len(soft)} 项待人工确认：{', '.join(soft)}）" if soft else ""))
     return 0
 
@@ -798,11 +960,14 @@ def cmd_check(_args: list[str]) -> int:
 def cmd_stop(_args: list[str]) -> int:
     turn_id, data = load_current()
     if data["status"] in TERMINAL_BAD:
-        die(f"本轮状态 {data['status']}，不能标记完成", 4)
+        die(f"本轮状态 {data['status']}，不能标记完成", 4,
+            todo="走完 run → verify 再 stop")
     if data["status"] != "VERIFIED":
-        die(f"当前 {data['status']}，必须先 verify 通过才能 stop", 4)
+        die(f"当前 {data['status']}，必须先 verify 通过才能 stop", 4,
+            todo="python scripts/workflow.py verify")
     if not data["verifications"]:
-        die("没有验证记录，不能 stop", 4)
+        die("没有验证记录，不能 stop", 4,
+            todo="python scripts/workflow.py verify")
     hard = [n for n, s, _ in collect_checks(turn_id, data) if s == "fail"]
     if hard:
         die(f"验收清单未通过：{', '.join(hard)}", 4)
@@ -873,6 +1038,7 @@ COMMANDS = {
     "status": cmd_status,
     "abandon": cmd_abandon,
     "report": cmd_report,
+    "ack": cmd_ack,
 }
 
 
@@ -888,7 +1054,7 @@ def guard() -> None:
         return
     if base is not None and total > base:
         bad = []
-        for cmd, title in session_commands(base, total):
+        for cmd, title in last_per_command(session_commands(base, total)):
             wf, others = parse_segments(cmd)
             bad.extend(others)
             if not wf and not others:
@@ -990,9 +1156,9 @@ def main() -> int:
         latest = latest_user_msg_id()
         if anchor and latest and anchor != latest:
             print("⚠ 工作流中途停止：用户输入了新消息，请开新一轮重新规划！", file=sys.stderr)
-            print("   执行命令：python scripts/workflow.py start", file=sys.stderr)
-            print(f"   上次消息 id：{anchor}", file=sys.stderr)
-            print(f"   当前消息 id：{latest}", file=sys.stderr)
+            print(f"  做：python scripts/workflow.py start", file=sys.stderr)
+            print(f"  上次消息 id：{anchor} / 当前：{latest}", file=sys.stderr)
+            print(f"  禁止：{FORBID}", file=sys.stderr)
             return 10
     rc = fn(sys.argv[2:])
     audit_tail()

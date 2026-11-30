@@ -92,3 +92,4 @@ python3 .../release.py confirm <hash>        # hash 来自上一条的输出
 | `du -sh .git` 显示 0 | iSH 在挂载卷上不统计目录大小 | 用 `find .git/objects -type f \| wc -l` 确认 |
 | 工程仓库里技能目录显示为 `modified` 且 `git add` 无效 | 目录里有自己的 `.git` | 在工程仓库 `.gitignore` 里排除技能目录 |
 | 测试一直绿但功能是错的 | 期望值本身按错误设计写的 | 先质疑期望，再改代码 |
+| 发布流程打印「发布完成」，但技能仓库仍有未提交文件 | 缺 `user.name` / `user.email` 时 `git commit` 失败，被当成「没有可提交内容」放过 | 已在 `release.py` 修：缺身份自动补 `Minis Agent <agent@local>`；commit 失败立即中止；提交后 `clean_check` 复查，`发布完成` 前再查一次 |

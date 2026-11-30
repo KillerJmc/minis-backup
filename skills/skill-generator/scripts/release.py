@@ -50,6 +50,44 @@ def die(msg: str, rc: int = 2):
     return rc
 
 
+DEFAULT_NAME = "Minis Agent"
+DEFAULT_MAIL = "agent@local"
+
+
+def need_identity(repos: list[Path]) -> str | None:
+    """确保每个仓库都有 git 身份；缺的自动补成本技能的统一身份。"""
+    for r in repos:
+        name = git(r, "config", "user.name").stdout.strip()
+        mail = git(r, "config", "user.email").stdout.strip()
+        if not name:
+            git(r, "config", "user.name", DEFAULT_NAME)
+            print(f"  · {r.name} 缺 user.name，已设为 {DEFAULT_NAME}")
+        if not mail:
+            git(r, "config", "user.email", DEFAULT_MAIL)
+            print(f"  · {r.name} 缺 user.email，已设为 {DEFAULT_MAIL}")
+        if not git(r, "config", "user.name").stdout.strip() or \
+           not git(r, "config", "user.email").stdout.strip():
+            return f"{r} 无法写入 git 身份（目录只读？）"
+    return None
+
+
+def commit_or_fail(repo: Path, msg: str) -> tuple[bool, str]:
+    """提交。返回 (成功与否, 说明)。区分「没有可提交内容」和「真失败」。"""
+    r = git(repo, "commit", "-m", msg)
+    if r.returncode == 0:
+        return True, git(repo, "log", "--oneline", "-1").stdout.strip()
+    blob = (r.stdout + r.stderr).lower()
+    if "nothing to commit" in blob or "无文件要提交" in blob or "没有要提交" in blob:
+        return True, "（没有可提交内容）"
+    detail = (r.stderr.strip() or r.stdout.strip()).replace("\n", " ")[:200]
+    return False, f"git commit 失败（rc={r.returncode}）：{detail or '无输出'}"
+
+
+def clean_check(repo: Path) -> list[str]:
+    """提交后仍有未提交文件 → 返回文件列表。"""
+    return [x for x in git(repo, "status", "--porcelain").stdout.splitlines() if x.strip()]
+
+
 def project_root(argv):
     for i, a in enumerate(argv):
         if a == "--project" and i + 1 < len(argv):
@@ -223,6 +261,7 @@ def cmd_prepare(root: Path, names) -> int:
     skills = skill_dirs(root)
     if not skills:
         return die("这个目录下没有含 SKILL.md 的技能目录", 2)
+    need_identity([root] + skills)
     picked = [s for s in skills if s.name in names] if names else []
     if not picked:
         print("请指定要发布的技能名（可多个）：")
@@ -277,6 +316,11 @@ def cmd_prepare(root: Path, names) -> int:
     }, ensure_ascii=False, indent=1))
 
     if total_n == 0:
+        # numstat 在无 HEAD（刚 git init 未提交）时会失败，此时用 status 兜底判断
+        if any(changes(s) for s in picked):
+            print("❌ 技能仓库有改动但读不出 diff（可能还没有首次提交，HEAD 不存在）")
+            print("   先 git add -A && git commit 建立基线，再 prepare")
+            return 2
         print("❌ 没有待提交的改动：改完再 prepare，或先确认工作区是否已经提交")
         return 2
 
@@ -311,6 +355,11 @@ def cmd_confirm(root: Path, given: str) -> int:
         return 3
 
     skills = [root / n for n in names]
+
+    # git 身份前置检查：缺 user.name / user.email 时 commit 会静默失败，必须提前拦
+    bad = need_identity([root] + skills)
+    if bad:
+        return die("git 身份未配置，commit 会失败：" + bad, 2)
     for s in skills:
         # 1) 结构校验（发布阶段就是要脏，显式允许）
         r = sh([sys.executable, str(VALIDATE), str(s), "--allow-dirty"])
@@ -334,11 +383,20 @@ def cmd_confirm(root: Path, given: str) -> int:
     ver = ", ".join(f"{s.name} v{version_of(s)}" for s in skills)
     # 3) 提交：技能仓库 → 工程仓库
     for s in skills:
-        r = git(s, "add", "-A")
-        msg = f"release({s.name}): v{version_of(s)}"
-        r = git(s, "commit", "-m", msg)
-        head = git(s, "log", "--oneline", "-1").stdout.strip()
-        print(f"  提交：{head}" if r.returncode == 0 else f"  （{s.name} 没有可提交内容）")
+        git(s, "add", "-A")
+        ok, info = commit_or_fail(s, f"release({s.name}): v{version_of(s)}")
+        if not ok:
+            print(f"  ❌ {s.name} 提交失败：{info}")
+            print("  已停止，**未部署**。修好后重跑 prepare + confirm。")
+            return 1
+        print(f"  提交：{info}")
+        dirty = clean_check(s)
+        if dirty:
+            print(f"  ❌ {s.name} 提交后仍有 {len(dirty)} 个未提交文件：")
+            for x in dirty[:5]:
+                print(f"     {x}")
+            print("  已停止，**未部署**。")
+            return 1
 
     # 4) 部署 + 打包
     r = sh([sys.executable, str(DEPLOY)], cwd=str(root))
@@ -347,12 +405,24 @@ def cmd_confirm(root: Path, given: str) -> int:
         print("  ❌ 部署失败")
         return 1
 
-    r = git(root, "add", "-A")
-    r = git(root, "commit", "-m", f"docs(progress): 记录 {ver} 上线")
-    if r.returncode == 0:
-        print(f"  提交：{git(root, 'log', '--oneline', '-1').stdout.strip()}")
+    git(root, "add", "-A")
+    ok, info = commit_or_fail(root, f"docs(progress): 记录 {ver} 上线")
+    if not ok:
+        print(f"  ❌ 工程仓库提交失败：{info}")
+        print("  已停止（部署已完成，但记录未落库）。修好后重跑 confirm。")
+        return 1
+    print(f"  工程仓库：{info}")
+    if git(root, "status", "--porcelain").stdout.strip():
+        print(f"  ❌ 工程仓库仍有未提交改动：{info}")
+        return 1
 
     pend.unlink(missing_ok=True)
+
+    dirty = [s.name for s in skills if git(s, "status", "--porcelain").stdout.strip()]
+    dirty += ["(工程仓库)"] if git(root, "status", "--porcelain").stdout.strip() else []
+    if dirty:
+        print(f"  ❌ 发布中止：以下仓库仍有未提交改动 —— {', '.join(dirty)}")
+        return 1
 
     print()
     print("=" * 60)

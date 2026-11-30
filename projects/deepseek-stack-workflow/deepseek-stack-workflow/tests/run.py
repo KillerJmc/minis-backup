@@ -80,7 +80,9 @@ def _():
 @case("SKILL.md 覆盖了状态机与边界说明")
 def _():
     text = read(ROOT / "SKILL.md")
-    for must in ("scripts/workflow.py", "ROUTE_PENDING", "COMPLETED",
+    # 指向执行者要用的东西，而不是内部状态名
+    for must in ("scripts/workflow.py", "start", "route", "plan", "run",
+                 "verify", "stop", "贴进回复正文",
                  "不能自动拦截所有未经它调用的工具操作", "不得将脚本状态机描述为 Minis 原生 Hooks"):
         assert must in text, f"缺关键条款：{must}"
 
@@ -118,7 +120,7 @@ def _():
             r = wf(tmp, "route", s)
             assert r.returncode == 0, f"route {s} 失败：{r.stderr}"
             data = json.loads((tmp / f"turn-{tid}.json").read_text())
-            assert data["status"] == "ROUTE_DONE", f"route {s} 后状态是 {data['status']}，应为 ROUTE_DONE"
+            assert data["status"] == "READ_DONE", f"route {s} 后状态是 {data['status']}，应为 READ_DONE（route 已自动读取）"
         for s in ("ds-mode", "ds-blueprint", "ds-verify-loop"):
             r = wf(tmp, "read", s)
             assert r.returncode == 0, f"read {s} 失败：{r.stderr}"
@@ -759,12 +761,20 @@ def _():
         run("route", "ds-mode")
         run("read", "ds-mode")
         run("plan", "单步")
-        # 模拟中断：不 verify 不 stop，直接开新轮 → 旧轮自动收尾，新轮直接开
+        # 同一条消息内重开 → 拒绝
         stub.write_text(json.dumps({"total": 1301, "commands": [], "texts": ["单步"],
                                     "calls": [], "session_id": "S-1",
                                     "last_user_msg_id": "M-1"}), encoding="utf-8")
         r = run("start")
-        assert r.returncode == 0, f"应自动收尾并开新轮，实际 {r.returncode}"
+        assert r.returncode == 12, f"同一条消息重开应 rc=12，实际 {r.returncode}"
+        assert "已经开过一轮" in r.stderr, r.stderr
+
+        # 用户发了新消息 → 上一轮自动收尾，允许开新轮
+        stub.write_text(json.dumps({"total": 1302, "commands": [], "texts": ["单步"],
+                                    "calls": [], "session_id": "S-1",
+                                    "last_user_msg_id": "M-2"}), encoding="utf-8")
+        r = run("start")
+        assert r.returncode == 0, f"新消息应允许开新轮，实际 {r.returncode}"
         assert "ABANDONED" in r.stderr, r.stderr
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -817,6 +827,166 @@ def _():
                         encoding="utf-8")
         r = run("status")
         assert r.returncode in (3, 11), f"应拒绝，实际 {r.returncode}"
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+@case("read 接重定向或串联多条都判违规")
+def _():
+    tmp = Path(tempfile.mkdtemp(prefix="wf-red-"))
+    try:
+        stub = tmp / "session.json"
+        stub.write_text(json.dumps({"total": 500, "commands": []}), encoding="utf-8")
+        env = {"WORKFLOW_SESSION_STUB": str(stub)}
+
+        def run(*args):
+            return wf(tmp, *args, extra_env=env)
+
+        run("start")
+        run("read", "ds-help")
+        run("route", "ds-mode")
+        run("read", "ds-mode")
+        run("plan", "单步")
+        run("run", "echo x")
+
+        stub.write_text(json.dumps({
+            "total": 501,
+            "commands": [{"cmd": "python3 scripts/workflow.py route ds-help > /dev/null",
+                          "title": "路由到：ds-help"}],
+        }), encoding="utf-8")
+        r = run("verify")
+        assert r.returncode == 6 and "重定向" in r.stdout, r.stdout[-200:]
+
+        stub.write_text(json.dumps({
+            "total": 502,
+            "commands": [{"cmd": "python3 scripts/workflow.py status && "
+                                  "python3 scripts/workflow.py report",
+                          "title": "看状态"}],
+        }), encoding="utf-8")
+        r = run("verify")
+        assert "一次调用跑了 2 条" in r.stdout, r.stdout[-300:]
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+@case("同一条消息内不许重复 start")
+def _():
+    tmp = Path(tempfile.mkdtemp(prefix="wf-restart-"))
+    try:
+        stub = tmp / "session.json"
+        stub.write_text(json.dumps({"total": 1600, "commands": [], "texts": [],
+                                    "calls": [], "session_id": "S-1",
+                                    "last_user_msg_id": "M-1"}), encoding="utf-8")
+        env = {"WORKFLOW_SESSION_STUB": str(stub)}
+
+        def run(*args):
+            return wf(tmp, *args, extra_env=env)
+
+        assert run("start").returncode == 0
+        r = run("start")
+        assert r.returncode == 12, f"重复 start 应 rc=12，实际 {r.returncode}"
+        assert "已经开过一轮" in r.stderr, r.stderr
+
+        # 用户发了新消息（锚点变化）→ 允许开新轮
+        stub.write_text(json.dumps({"total": 1601, "commands": [], "texts": [],
+                                    "calls": [], "session_id": "S-1",
+                                    "last_user_msg_id": "M-2"}), encoding="utf-8")
+        assert run("start").returncode == 0, "新消息应允许开新轮"
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+@case("SKILL.md 写明三个硬性卡片标题")
+def _():
+    text = read(ROOT / "SKILL.md")
+    for must in ("创建工作流记录", "路由到：", "路径规划"):
+        assert must in text, f"缺硬性标题规则：{must}"
+
+
+@case("上一轮裸命令转入本轮待补，重做后清空")
+def _():
+    tmp = Path(tempfile.mkdtemp(prefix="wf-pre-"))
+    try:
+        stub = tmp / "session.json"
+        stub.write_text(json.dumps({
+            "total": 900, "commands": [{"cmd": "echo bare", "title": ""}],
+            "texts": [], "calls": [], "session_id": "S-1",
+            "last_user_msg_id": "M-2",
+        }), encoding="utf-8")
+        env = {"WORKFLOW_SESSION_STUB": str(stub)}
+        (tmp / "current-S-1").write_text("old1", encoding="utf-8")
+        (tmp / "turn-old1.json").write_text(json.dumps({
+            "turn_id": "old1", "status": "ABANDONED", "baseline_total": 0,
+            "executions": [], "reads": [], "routes": [], "plan": [],
+            "violations": [], "anchor_msg_id": "M-1", "session_id": "S-1",
+        }), encoding="utf-8")
+
+        r = wf(tmp, "start", extra_env=env)
+        assert r.returncode == 0, f"应允许开新轮，实际 {r.returncode}: {r.stderr}"
+        assert "待补" in r.stderr, r.stderr
+
+        v = wf(tmp, "verify", extra_env=env)
+        assert v.returncode != 0, "待补未清时 verify 应失败"
+
+        # 用 run 重做 → carry_over 清空
+        wf(tmp, "plan", "补记", extra_env=env)
+        wf(tmp, "run", "echo bare", extra_env=env)
+        new_turn = json.loads(sorted(tmp.glob("turn-*.json"))[-1].read_text())
+        assert not new_turn.get("carry_over"), f"重做后应清空：{new_turn.get('carry_over')}"
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+@case("run：成功/失败/--allow-fail 三种结局")
+def _():
+    tmp = Path(tempfile.mkdtemp(prefix="wf-run-"))
+    try:
+        env = {"WORKFLOW_SESSION_STUB": str(tmp / "s.json")}
+        (tmp / "s.json").write_text(json.dumps({
+            "total": 0, "commands": [], "texts": [], "calls": [],
+            "session_id": "S-1", "last_user_msg_id": "M-1"}), encoding="utf-8")
+
+        def state():
+            f = sorted(tmp.glob("turn-*.json"))[-1]
+            return json.loads(f.read_text())
+
+        assert wf(tmp, "start", extra_env=env).returncode == 0
+        assert wf(tmp, "route", "ds-help", extra_env=env).returncode == 0
+        assert wf(tmp, "route", "ds-mode", extra_env=env).returncode == 0
+        wf(tmp, "plan", "跑命令", extra_env=env)
+
+        ok = wf(tmp, "run", "echo hello", extra_env=env)
+        assert ok.returncode == 0, ok.stderr
+        assert state()["status"] == "EXECUTED"
+        assert state()["executions"][0]["exit"] == 0
+        assert "hello" in "\n".join(state()["executions"][0]["stdout_tail"])
+
+        bad = wf(tmp, "run", "exit 7", extra_env=env)
+        assert bad.returncode != 0, "非零退出应返回非零"
+        assert state()["status"] == "FAILED", state()["status"]
+        assert state()["failures"], "失败应记入 failures"
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+@case("run：--allow-fail 把失败降级为正常记录")
+def _():
+    tmp = Path(tempfile.mkdtemp(prefix="wf-af-"))
+    try:
+        env = {"WORKFLOW_SESSION_STUB": str(tmp / "s.json")}
+        (tmp / "s.json").write_text(json.dumps({
+            "total": 0, "commands": [], "texts": [], "calls": [],
+            "session_id": "S-1", "last_user_msg_id": "M-1"}), encoding="utf-8")
+        assert wf(tmp, "start", extra_env=env).returncode == 0
+        assert wf(tmp, "route", "ds-help", extra_env=env).returncode == 0
+        assert wf(tmp, "route", "ds-mode", extra_env=env).returncode == 0
+        wf(tmp, "plan", "故意失败", extra_env=env)
+        r = wf(tmp, "run", "exit 7", "--allow-fail", extra_env=env)
+        assert r.returncode == 0, f"--allow-fail 应放行：{r.stderr}"
+        f = sorted(tmp.glob("turn-*.json"))[-1]
+        d = json.loads(f.read_text())
+        assert d["status"] == "EXECUTED", d["status"]
+        assert d["executions"][0]["exit"] == 7
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

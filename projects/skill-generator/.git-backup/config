@@ -3,6 +3,3 @@
 	filemode = true
 	bare = false
 	logallrefupdates = true
-[user]
-	name = Minis Agent
-	email = agent@local

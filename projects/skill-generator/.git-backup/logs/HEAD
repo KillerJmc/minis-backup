@@ -50,3 +50,4 @@ cbfd510924985124fe620f5c2fde6eda3568fe32 6ae3ffc804f77f2710ffac1613e28eddcbc234d
 90ba6fa6f250ce40478a529c406e78e6d2c0a1ba f1d6c9d10c69f743718594a99ed7a8dae5766344 Minis Agent <agent@local> 1795502535 +0800	commit: fix(gitignore): 只排除技能目录，其余一律入库
 f1d6c9d10c69f743718594a99ed7a8dae5766344 f02b22eeea10e0d45827e2adb0a57eb536f18155 Minis Agent <agent@local> 1795512005 +0800	commit: docs(progress): v1.8.2 已上线
 f02b22eeea10e0d45827e2adb0a57eb536f18155 f68f4e3f8cef504ae5d0cd6d5fab409cc0c522ee Minis Agent <agent@local> 1795513279 +0800	commit: docs(progress): v1.8.3 已上线
+f68f4e3f8cef504ae5d0cd6d5fab409cc0c522ee a544da79e7139157c2329cab47075f2826a46ca4 Minis Agent <agent@local> 1796011523 +0800	commit: docs(progress): v1.8.4 已上线

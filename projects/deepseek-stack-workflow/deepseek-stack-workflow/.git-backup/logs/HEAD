@@ -5,3 +5,12 @@ e3f635ed89c3d1e8e066cbaf36dca6246f3de5f7 90276d070516ab145258bcda8002fc875a473a5
 010a2521ed81b87dfa3d1a26f8bdb73c42f8fb1a 96cf5e4085e0365c70b082ca36cc7868ce5c5144 Minis <minis@local> 1795757069 +0800	commit: feat: v1.1.1 外部技能接入 + 沙盒双技能用例 + 标题区分内外
 96cf5e4085e0365c70b082ca36cc7868ce5c5144 96cf5e4085e0365c70b082ca36cc7868ce5c5144 root <root@localhost.(none)> 1795760783 +0800	reset: moving to HEAD
 96cf5e4085e0365c70b082ca36cc7868ce5c5144 058f0a6ae3240954f53d880a79d073e714323506 Minis <minis@local> 1795809519 +0800	commit: feat: v1.0.0 首次发布（会话隔离、锚点检查、审计对齐、严格匹配）
+058f0a6ae3240954f53d880a79d073e714323506 071583ee01d70b16e6cf238e93938289c5e972cf Minis <minis@local> 1795873170 +0800	commit: feat: v1.1.0 route 合并读取、流程七步、串联与重定向校验
+071583ee01d70b16e6cf238e93938289c5e972cf 345288c5ab91a5d72d87090e69a50829500cd7d8 Minis <minis@local> 1795878657 +0800	commit: feat: v1.1.1 状态目录移出技能目录
+345288c5ab91a5d72d87090e69a50829500cd7d8 9c4ba0bd72fc01284758b603c03073ac338328dd Minis <minis@local> 1795984966 +0800	commit: feat: v1.2.0 route 合并读取、流程七步、文档精简至 273 行
+9c4ba0bd72fc01284758b603c03073ac338328dd ea6d93ff8e3db0affc1e97c226be3b77cd1281fd Minis <minis@local> 1795986424 +0800	commit: feat: v1.2.1 错误信息三行式，SKILL.md 加报错指引
+ea6d93ff8e3db0affc1e97c226be3b77cd1281fd 758483245821bab22a305eb90e1ea92359c5d69a Minis <minis@local> 1796010451 +0800	commit: feat: v1.2.2 标题报错给完整答案，重做可销账
+758483245821bab22a305eb90e1ea92359c5d69a a81f28344de54c566d5b786083557b02d64d4e82 Minis Agent <agent@local> 1796015895 +0800	commit: release(deepseek-stack-workflow): v1.2.3
+a81f28344de54c566d5b786083557b02d64d4e82 31585fc790f2cccc657052045217f0c69cfeb0c1 Minis Agent <agent@local> 1796019410 +0800	commit: release(deepseek-stack-workflow): v1.2.4
+31585fc790f2cccc657052045217f0c69cfeb0c1 f019b3c219fb0918cabde64a8afcb8ea95ba014e Minis Agent <agent@local> 1796021228 +0800	commit: release(deepseek-stack-workflow): v1.2.5
+f019b3c219fb0918cabde64a8afcb8ea95ba014e 8c50a50f69ba88c1bf83625325ee362682a85fdc Minis Agent <agent@local> 1796027409 +0800	commit: release(deepseek-stack-workflow): v1.2.6
